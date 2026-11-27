@@ -4,24 +4,36 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.TEXT,
       allowNull: false,
     },
+
     // Media fields
     photoUrl: {
       type: DataTypes.STRING,
-      allowNull: true,  // optional
+      allowNull: true,
     },
-    gifUrl: {  // New field for storing GIF URLs
+    photoPublicId: {
       type: DataTypes.STRING,
-      allowNull: true,  // optional
+      allowNull: true,
     },
-    youtubeUrl: {  // New field for storing YouTube URLs
+    gifUrl: {
       type: DataTypes.STRING,
-      allowNull: true,  // optional
+      allowNull: true,
+    },
+    youtubeUrl: {
+      type: DataTypes.STRING,
+      allowNull: true,
     },
   });
 
   Post.associate = (models) => {
-    Post.belongsTo(models.User, { foreignKey: "userId", as: "user" });
-    Post.belongsTo(models.Category, { foreignKey: "categoryId", as: "category" });
+    Post.belongsTo(models.User, {
+      foreignKey: "userId",
+      as: "user",
+    });
+
+    Post.belongsTo(models.Category, {
+      foreignKey: "categoryId",
+      as: "category",
+    });
   };
 
   return Post;

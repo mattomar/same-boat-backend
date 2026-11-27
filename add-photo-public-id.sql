@@ -1,0 +1,7 @@
+
+BEGIN;
+
+ALTER TABLE "Posts"
+ADD COLUMN IF NOT EXISTS "photoPublicId" VARCHAR(255);
+
+COMMIT;
