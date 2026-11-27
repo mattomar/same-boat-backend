@@ -82,13 +82,16 @@ if (process.env.NODE_ENV !== "test") {
   db.sequelize
     .sync({ alter: true })
     .then(async () => {
-      const categories = [
-        "TV/Movies",
-        "Books",
-        "Brainrot",
-        "General",
-        "Cooking",
-      ];
+const categories = [
+  "All",
+  "TV/Movies",
+  "Books",
+  "Brainrot",
+  "General",
+  "Cooking",
+  "Gaming",
+  "Music",
+];
       for (const name of categories) {
         await db.Category.findOrCreate({ where: { name } });
       }

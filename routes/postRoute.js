@@ -221,6 +221,46 @@ router.get("/category/:categoryId", optionalAuth, async (req, res) => {
 });
 
 // --------------------------------------------------
+// GET ALL POSTS
+// --------------------------------------------------
+
+router.get("/all", optionalAuth, async (req, res) => {
+  try {
+    const bannedIds = await getBannedUserIds();
+    const blockedIds = req.user
+      ? await getBlockedUserIds(req.user.id)
+      : new Set();
+
+    const hiddenIds = [...new Set([...bannedIds, ...blockedIds])];
+
+    const where = {};
+
+    if (hiddenIds.length > 0) {
+      where.userId = { [Op.notIn]: hiddenIds };
+    }
+
+    const posts = await Post.findAll({
+      where,
+      include: [
+        {
+          model: User,
+          as: "user",
+          attributes: ["id", "username"],
+        },
+      ],
+      order: [["createdAt", "DESC"]],
+    });
+
+    return res.status(200).json(posts);
+  } catch (error) {
+    console.error("Fetch all posts error:", error);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+});
+
+// --------------------------------------------------
 // GET CATEGORIES
 // --------------------------------------------------
 
@@ -280,6 +320,7 @@ router.get("/:postId", optionalAuth, async (req, res) => {
     });
   }
 });
+
 
 // --------------------------------------------------
 // CREATE COMMENT OR REPLY + NOTIFICATIONS
