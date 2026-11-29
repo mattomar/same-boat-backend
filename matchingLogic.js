@@ -1,11 +1,11 @@
 const jwt = require("jsonwebtoken");
 const { User } = require("./models");
 
-let waitingUser = null;
-
-// Reveal state for every active random-chat room.
-// room -> { a, b, status: "none" | "pending" | "revealed" | "declined", requester }
+const waitingQueue = [];
 const rooms = new Map();
+const lastPartners = new Map();
+
+let roomCounter = 0;
 
 const canReveal = (entry) =>
   Boolean(
@@ -14,30 +14,51 @@ const canReveal = (entry) =>
 
 const partnerOf = (entry, socket) => (entry.a === socket ? entry.b : entry.a);
 
-// Only the two sockets that were matched into a room may touch it.
 const getEntry = (socket, room) => {
   const entry = typeof room === "string" ? rooms.get(room) : null;
+
   return entry && (entry.a === socket || entry.b === socket) ? entry : null;
 };
 
-// Names always come from the database, never from anything the client sends.
+const removeFromQueue = (socket) => {
+  const index = waitingQueue.indexOf(socket);
+
+  if (index !== -1) {
+    waitingQueue.splice(index, 1);
+  }
+};
+
+const getActiveRoom = (socket) => {
+  for (const [room, entry] of rooms.entries()) {
+    if (entry.a === socket || entry.b === socket) {
+      return room;
+    }
+  }
+
+  return null;
+};
+
 const loadPublicUser = async (id) => {
-  const u = await User.findByPk(id, {
+  const user = await User.findByPk(id, {
     attributes: ["id", "username", "firstName", "lastName", "avatarUrl"],
   });
-  return u
+
+  return user
     ? {
-        id: u.id,
-        username: u.username,
-        firstName: u.firstName,
-        lastName: u.lastName,
-        avatarUrl: u.avatarUrl,
+        id: user.id,
+        username: user.username,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        avatarUrl: user.avatarUrl,
       }
     : null;
 };
 
 const stateFor = async (entry, socket) => {
-  if (!canReveal(entry)) return { available: false };
+  if (!canReveal(entry)) {
+    return { available: false };
+  }
+
   if (entry.status === "pending") {
     return {
       available: true,
@@ -45,6 +66,7 @@ const stateFor = async (entry, socket) => {
         entry.requester === socket ? "requested_by_me" : "requested_by_them",
     };
   }
+
   if (entry.status === "revealed") {
     return {
       available: true,
@@ -52,175 +74,359 @@ const stateFor = async (entry, socket) => {
       partner: await loadPublicUser(partnerOf(entry, socket).userId),
     };
   }
-  return { available: true, status: entry.status };
+
+  return {
+    available: true,
+    status: entry.status,
+  };
 };
 
-const addRevealListeners = (clientSocket) => {
-  clientSocket.on("reveal:state", async (payload, ack) => {
+const addRevealListeners = (socket) => {
+  socket.on("reveal:state", async (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
+
     try {
-      const entry = getEntry(clientSocket, payload && payload.room);
-      reply(entry ? await stateFor(entry, clientSocket) : { available: false });
+      const entry = getEntry(socket, payload && payload.room);
+
+      reply(entry ? await stateFor(entry, socket) : { available: false });
     } catch (err) {
       reply({ available: false });
     }
   });
 
-  clientSocket.on("reveal:request", (payload, ack) => {
+  socket.on("reveal:request", (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
     const room = payload && payload.room;
-    const entry = getEntry(clientSocket, room);
+    const entry = getEntry(socket, room);
+
     if (!entry || !canReveal(entry)) {
       return reply({
         ok: false,
         error: "Reveal isn't available in this chat.",
       });
     }
-    if (entry.status === "revealed")
-      return reply({ ok: false, error: "Names are already revealed." });
-    if (entry.status === "declined")
-      return reply({ ok: false, error: "Your partner declined to reveal." });
+
+    if (entry.status === "revealed") {
+      return reply({
+        ok: false,
+        error: "Names are already revealed.",
+      });
+    }
+
+    if (entry.status === "declined") {
+      return reply({
+        ok: false,
+        error: "Your partner declined to reveal.",
+      });
+    }
+
     if (entry.status === "pending") {
       return reply({
         ok: false,
         error:
-          entry.requester === clientSocket
+          entry.requester === socket
             ? "Request already sent."
             : "Your partner already asked. Respond to their request.",
       });
     }
+
     entry.status = "pending";
-    entry.requester = clientSocket;
-    partnerOf(entry, clientSocket).emit("reveal:requested", { room });
+    entry.requester = socket;
+
+    partnerOf(entry, socket).emit("reveal:requested", { room });
+
     reply({ ok: true });
   });
 
-  clientSocket.on("reveal:respond", async (payload, ack) => {
+  socket.on("reveal:respond", async (payload, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
+
     try {
       const room = payload && payload.room;
-      const entry = getEntry(clientSocket, room);
+      const entry = getEntry(socket, room);
+
       if (
         !entry ||
         !canReveal(entry) ||
         entry.status !== "pending" ||
-        entry.requester === clientSocket
+        entry.requester === socket
       ) {
-        return reply({ ok: false, error: "There's no request to respond to." });
+        return reply({
+          ok: false,
+          error: "There's no request to respond to.",
+        });
       }
 
       if (!(payload && payload.accept === true)) {
         entry.status = "declined";
+
         entry.requester.emit("reveal:declined", { room });
+
         return reply({ ok: true });
       }
 
-      entry.status = "revealed"; // set first so a double-click can't run this twice
+      entry.status = "revealed";
+
       const [userA, userB] = await Promise.all([
         loadPublicUser(entry.a.userId),
         loadPublicUser(entry.b.userId),
       ]);
+
       if (!userA || !userB) {
         entry.status = "none";
-        return reply({ ok: false, error: "Could not load profiles." });
+
+        return reply({
+          ok: false,
+          error: "Could not load profiles.",
+        });
       }
-      entry.a.emit("reveal:accepted", { room, partner: userB });
-      entry.b.emit("reveal:accepted", { room, partner: userA });
+
+      entry.a.emit("reveal:accepted", {
+        room,
+        partner: userB,
+      });
+
+      entry.b.emit("reveal:accepted", {
+        room,
+        partner: userA,
+      });
+
       reply({ ok: true });
     } catch (err) {
       console.error("reveal:respond error:", err);
-      reply({ ok: false, error: "Something went wrong." });
+
+      reply({
+        ok: false,
+        error: "Something went wrong.",
+      });
     }
   });
 };
 
 module.exports = function (io) {
-  // Optional login: a valid JWT marks the socket as a known user.
-  // No token / bad token => the socket simply stays anonymous (never rejected).
+  // Optional JWT authentication for logged-in users.
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth && socket.handshake.auth.token;
+
       if (token) {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
         const user = await User.findByPk(decoded.userId, {
           attributes: ["id"],
         });
-        if (user) socket.userId = user.id;
+
+        if (user) {
+          socket.userId = user.id;
+        }
       }
     } catch (err) {
-      // invalid or expired token: treat as anonymous
+      // Invalid or expired token: continue as anonymous.
     }
+
     next();
   });
+
+  const matchUsers = (socketA, socketB) => {
+    if (
+      !socketA?.connected ||
+      !socketB?.connected ||
+      getActiveRoom(socketA) ||
+      getActiveRoom(socketB)
+    ) {
+      return false;
+    }
+
+    removeFromQueue(socketA);
+    removeFromQueue(socketB);
+
+    const room = `room-${socketA.id}-${socketB.id}-${++roomCounter}`;
+
+    socketA.join(room);
+    socketB.join(room);
+
+    rooms.set(room, {
+      a: socketA,
+      b: socketB,
+      status: "none",
+      requester: null,
+    });
+
+    lastPartners.set(socketA.id, socketB.id);
+    lastPartners.set(socketB.id, socketA.id);
+
+    socketA.emit("matched", { room });
+    socketB.emit("matched", { room });
+
+    console.log(`Matched ${socketA.id} with ${socketB.id} in ${room}`);
+
+    return true;
+  };
+
+  const findMatch = (socket) => {
+    if (!socket.connected || getActiveRoom(socket)) {
+      return;
+    }
+
+    removeFromQueue(socket);
+
+    // Remove stale sockets and sockets already in a room.
+    for (let i = waitingQueue.length - 1; i >= 0; i--) {
+      const queuedSocket = waitingQueue[i];
+
+      if (!queuedSocket.connected || getActiveRoom(queuedSocket)) {
+        waitingQueue.splice(i, 1);
+      }
+    }
+
+    // Find someone other than the user's previous partner.
+    const previousPartnerId = lastPartners.get(socket.id);
+
+    const partnerIndex = waitingQueue.findIndex(
+      (candidate) =>
+        candidate !== socket &&
+        candidate.connected &&
+        !getActiveRoom(candidate) &&
+        candidate.id !== previousPartnerId,
+    );
+
+    if (partnerIndex !== -1) {
+      const partner = waitingQueue.splice(partnerIndex, 1)[0];
+
+      if (matchUsers(partner, socket)) {
+        return;
+      }
+    }
+
+    // Nobody suitable is waiting. Add this socket to the queue.
+    if (!waitingQueue.includes(socket)) {
+      waitingQueue.push(socket);
+    }
+
+    socket.emit("waiting");
+
+    console.log(`Socket ${socket.id} added to matchmaking queue`);
+  };
+
+  const endRoom = (
+    socket,
+    room,
+    { reason = "partner-disconnected", requeue = true } = {},
+  ) => {
+    const entry = getEntry(socket, room);
+
+    if (!entry) {
+      return;
+    }
+
+    const partner = partnerOf(entry, socket);
+
+    // Delete first to prevent duplicate endings.
+    rooms.delete(room);
+
+    socket.leave(room);
+    partner.leave(room);
+
+    const participants = [socket, partner];
+
+    participants.forEach((participant) => {
+      if (participant.connected) {
+        participant.emit("match-ended", {
+          room,
+          reason:
+            participant === socket
+              ? reason
+              : reason === "you-next"
+                ? "partner-next"
+                : reason,
+        });
+      }
+    });
+
+    console.log(`Session ended: ${room}`);
+
+    if (requeue) {
+      // Queue both users. The previous-partner check prevents
+      // them from immediately being paired with each other again.
+      participants.forEach((participant) => {
+        if (participant.connected) {
+          findMatch(participant);
+        }
+      });
+    }
+  };
 
   io.on("connection", (socket) => {
     console.log(`User connected: ${socket.id}`);
 
-    if (waitingUser && waitingUser.connected) {
-      const room = `room-${waitingUser.id}-${socket.id}`;
-      waitingUser.join(room);
-      socket.join(room);
-
-      rooms.set(room, {
-        a: waitingUser,
-        b: socket,
-        status: "none",
-        requester: null,
-      });
-
-      waitingUser.emit("matched", { room });
-      socket.emit("matched", { room });
-
-      const addChatListeners = (clientSocket) => {
-        // Broadcast chat messages to the room (only members may post)
-        clientSocket.on("chat message", ({ room, message }) => {
-          if (!getEntry(clientSocket, room)) return;
-          io.to(room).emit("chat message", {
-            message,
-            sender: clientSocket.id,
-          });
-        });
-
-        // Broadcast typing status
-        clientSocket.on("typing", ({ room }) => {
-          if (!getEntry(clientSocket, room)) return;
-          clientSocket
-            .to(room)
-            .emit("partner-typing", { sender: clientSocket.id });
-        });
-
-        // Handle end of session
-        clientSocket.on("end session", ({ room }) => {
-          if (!getEntry(clientSocket, room)) return;
-          clientSocket.leave(room);
-          clientSocket.to(room).emit("session ended");
-          rooms.delete(room);
-        });
-
-        // Handle disconnection
-        clientSocket.on("disconnect", () => {
-          console.log(`User disconnected: ${clientSocket.id}`);
-          clientSocket.to(room).emit("session ended");
-          rooms.delete(room);
-        });
-
-        addRevealListeners(clientSocket);
-      };
-
-      addChatListeners(waitingUser);
-      addChatListeners(socket);
-
-      waitingUser = null;
-    } else {
-      waitingUser = socket;
-      socket.emit("waiting");
-
-      socket.on("disconnect", () => {
-        console.log(`Waiting user disconnected: ${socket.id}`);
-        if (waitingUser === socket) {
-          waitingUser = null;
-        }
-      });
+    // Give each authenticated user a private Socket.IO room.
+    // Friend-request notifications can be sent to this room.
+    if (socket.userId) {
+      socket.join(`user:${socket.userId}`);
     }
+
+    socket.on("find-match", () => {
+      findMatch(socket);
+    });
+
+    socket.on("chat message", ({ room, message } = {}) => {
+      if (
+        typeof message !== "string" ||
+        !message.trim() ||
+        !getEntry(socket, room)
+      ) {
+        return;
+      }
+
+      io.to(room).emit("chat message", {
+        message,
+        sender: socket.id,
+      });
+    });
+
+    socket.on("typing", ({ room } = {}) => {
+      if (!getEntry(socket, room)) {
+        return;
+      }
+
+      socket.to(room).emit("partner-typing", {
+        sender: socket.id,
+      });
+    });
+
+    // Both the old end-session event and the new Next event
+    // end the current match and automatically restart searching.
+    socket.on("next", ({ room } = {}) => {
+      endRoom(socket, room, {
+        reason: "you-next",
+        requeue: true,
+      });
+    });
+
+    socket.on("end session", ({ room } = {}) => {
+      endRoom(socket, room, {
+        reason: "you-next",
+        requeue: true,
+      });
+    });
+
+    addRevealListeners(socket);
+
+    socket.on("disconnect", () => {
+      console.log(`User disconnected: ${socket.id}`);
+
+      removeFromQueue(socket);
+
+      const room = getActiveRoom(socket);
+
+      if (room) {
+        endRoom(socket, room, {
+          reason: "partner-disconnected",
+          requeue: true,
+        });
+      }
+
+      lastPartners.delete(socket.id);
+    });
   });
 };

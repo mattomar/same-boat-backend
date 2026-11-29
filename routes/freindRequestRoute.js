@@ -45,7 +45,6 @@ router.post("/send/:receiverId", authenticateToken, async (req, res) => {
       });
     }
 
-    // Prevent requests between blocked users
     const block = await isBlocked(senderId, receiverId);
 
     if (block) {
@@ -89,6 +88,15 @@ router.post("/send/:receiverId", authenticateToken, async (req, res) => {
       message: `${sender.username} sent you a friend request`,
     });
 
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`user:${receiverId}`).emit("friend-request-received", {
+        senderUsername: sender.username,
+        friendRequestId: friendRequest.id,
+      });
+    }
+
     return res.json({ message: "Friend request sent." });
   } catch (error) {
     console.error("Send friend request error:", error);
@@ -127,7 +135,6 @@ router.post("/accept/:requestId", authenticateToken, async (req, res) => {
       });
     }
 
-    // Prevent accepting requests between blocked users
     const block = await isBlocked(
       Number(request.senderId),
       Number(request.receiverId),
@@ -148,7 +155,6 @@ router.post("/accept/:requestId", authenticateToken, async (req, res) => {
 
     const receiverMessage = `You accepted ${requesterName}'s friend request`;
 
-    // Update original notification
     const notification = await Notification.findOne({
       where: {
         friendRequestId: request.id,
@@ -166,13 +172,22 @@ router.post("/accept/:requestId", authenticateToken, async (req, res) => {
       await notification.save();
     }
 
-    // Notify the sender
     await Notification.create({
       userId: request.senderId,
       senderId: req.user.id,
       type: "friend_accepted",
       message: `${req.user.username} accepted your friend request`,
     });
+
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`user:${request.senderId}`).emit("friend-request-responded", {
+        status: "accepted",
+        userId: req.user.id,
+        friendRequestId: request.id,
+      });
+    }
 
     return res.json({
       message: "Friend request accepted",
@@ -190,6 +205,7 @@ router.post("/accept/:requestId", authenticateToken, async (req, res) => {
 
 // ========================
 // DECLINE FRIEND REQUEST
+// DELETE THE REQUEST, KEEP THE NOTIFICATION
 // ========================
 router.post("/decline/:requestId", authenticateToken, async (req, res) => {
   try {
@@ -210,9 +226,6 @@ router.post("/decline/:requestId", authenticateToken, async (req, res) => {
         message: "Request already handled.",
       });
     }
-
-    request.status = "declined";
-    await request.save();
 
     const requester = await User.findByPk(request.senderId, {
       attributes: ["id", "username"],
@@ -239,10 +252,26 @@ router.post("/decline/:requestId", authenticateToken, async (req, res) => {
       await notification.save();
     }
 
+    const senderId = Number(request.senderId);
+    const requestId = request.id;
+    const receiverId = Number(req.user.id);
+
+    await request.destroy();
+
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`user:${senderId}`).emit("friend-request-responded", {
+        status: "declined",
+        userId: receiverId,
+        friendRequestId: requestId,
+      });
+    }
+
     return res.json({
-      message: "Friend request declined",
+      message: "Friend request declined.",
       notificationMessage: receiverMessage,
-      requestId: request.id,
+      requestId,
     });
   } catch (error) {
     console.error("Decline friend request error:", error);
@@ -270,7 +299,6 @@ router.get("/search", authenticateToken, async (req, res) => {
       },
     });
 
-    // Get users blocked in either direction
     const blocks = await Block.findAll({
       where: {
         [Op.or]: [{ blockerId: myId }, { blockedUserId: myId }],
@@ -358,7 +386,6 @@ router.get("/status/:userId", authenticateToken, async (req, res) => {
       });
     }
 
-    // Don't reveal relationship status between blocked users
     const block = await isBlocked(myId, otherId);
 
     if (block) {
@@ -443,6 +470,17 @@ router.delete("/remove/:userId", authenticateToken, async (req, res) => {
     }
 
     await friendship.destroy();
+
+    // Notify the other user that the friendship was removed.
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`user:${otherId}`).emit("friend-request-responded", {
+        status: "removed",
+        userId: myId,
+        friendRequestId: friendship.id,
+      });
+    }
 
     return res.json({
       message: "Friend removed successfully.",

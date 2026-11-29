@@ -17,11 +17,11 @@ const messageRoutes = require("./routes/messageRoute");
 const { setupDirectMessages } = require("./socket/dmSocket");
 const authenticateToken = require("./middlewares/auth");
 const blockRoutes = require("./routes/blockRoute");
-const adminRoutes = require("./routes/adminRoutes")
+const adminRoutes = require("./routes/adminRoutes");
 const reportRoutes = require("./routes/reportRoutes");
 const moderationAppealRoutes = require("./routes/moderationAppealRoutes");
 
-const db = require("./models"); // ✅ import models
+const db = require("./models");
 
 const app = express();
 const server = http.createServer(app);
@@ -66,6 +66,9 @@ const io = new Server(server, {
   },
 });
 
+// Make Socket.IO accessible to Express routes.
+app.set("io", io);
+
 // Session for sockets
 io.use((socket, next) => {
   sessionMiddleware(socket.request, {}, next);
@@ -77,27 +80,28 @@ setupDirectMessages(io);
 // Export app and server separately for testing
 module.exports = { app, server };
 
-// ✅ Sync and seed before starting server
+// Sync and seed before starting server
 if (process.env.NODE_ENV !== "test") {
   db.sequelize
     .sync({ alter: true })
     .then(async () => {
-const categories = [
-  "All",
-  "TV/Movies",
-  "Books",
-  "Brainrot",
-  "General",
-  "Cooking",
-  "Gaming",
-  "Music",
-];
+      const categories = [
+        "All",
+        "TV/Movies",
+        "Books",
+        "Brainrot",
+        "General",
+        "Cooking",
+        "Gaming",
+        "Music",
+      ];
+
       for (const name of categories) {
         await db.Category.findOrCreate({ where: { name } });
       }
 
       server.listen(3079, () => {
-        console.log("🚀 Server running on http://localhost:300");
+        console.log("🚀 Server running on http://localhost:3079");
       });
     })
     .catch((err) => {
