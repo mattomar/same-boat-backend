@@ -1,7 +1,13 @@
 const express = require("express");
 const router = express.Router();
 
-const { FriendRequest, User, Notification, Block } = require("../models");
+const {
+  FriendRequest,
+  User,
+  Notification,
+  Block,
+  Profile,
+} = require("../models");
 
 const authenticateToken = require("../middlewares/auth");
 const { Op, fn, col, where } = require("sequelize");
@@ -427,6 +433,112 @@ router.get("/status/:userId", authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error("Friend status error:", error);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+});
+
+// ========================
+// GET USER'S FRIENDS LIST
+// GET /api/friends/list/:userId
+// ========================
+router.get("/list/:userId", authenticateToken, async (req, res) => {
+  try {
+    const profileUserId = Number(req.params.userId);
+
+    if (!Number.isInteger(profileUserId) || profileUserId <= 0) {
+      return res.status(400).json({
+        message: "Invalid user ID.",
+      });
+    }
+
+    const profileUser = await User.findByPk(profileUserId, {
+      attributes: ["id"],
+    });
+
+    if (!profileUser) {
+      return res.status(404).json({
+        message: "User not found.",
+      });
+    }
+
+    // Find all accepted friendships for this profile.
+    const friendships = await FriendRequest.findAll({
+      where: {
+        status: "accepted",
+        [Op.or]: [{ senderId: profileUserId }, { receiverId: profileUserId }],
+      },
+      attributes: ["senderId", "receiverId"],
+    });
+
+    const friendIds = friendships.map((friendship) =>
+      Number(friendship.senderId) === profileUserId
+        ? Number(friendship.receiverId)
+        : Number(friendship.senderId),
+    );
+
+    if (friendIds.length === 0) {
+      return res.json([]);
+    }
+
+    // Exclude friends blocked by either side of the profile relationship.
+    const blocks = await Block.findAll({
+      where: {
+        [Op.or]: [
+          {
+            blockerId: profileUserId,
+            blockedUserId: { [Op.in]: friendIds },
+          },
+          {
+            blockedUserId: profileUserId,
+            blockerId: { [Op.in]: friendIds },
+          },
+        ],
+      },
+      attributes: ["blockerId", "blockedUserId"],
+    });
+
+    const blockedIds = new Set();
+
+    blocks.forEach((block) => {
+      blockedIds.add(Number(block.blockerId));
+      blockedIds.add(Number(block.blockedUserId));
+    });
+
+    const visibleFriendIds = friendIds.filter((id) => !blockedIds.has(id));
+
+    if (visibleFriendIds.length === 0) {
+      return res.json([]);
+    }
+
+    const friends = await User.findAll({
+      where: {
+        id: { [Op.in]: visibleFriendIds },
+      },
+      attributes: ["id", "username", "firstName", "lastName", "avatarUrl"],
+      include: [
+        {
+          model: Profile,
+          as: "profile",
+          attributes: ["avatarUrl"],
+          required: false,
+        },
+      ],
+      order: [["username", "ASC"]],
+    });
+
+    const result = friends.map((friend) => ({
+      id: friend.id,
+      username: friend.username,
+      firstName: friend.firstName,
+      lastName: friend.lastName,
+      avatarUrl: friend.profile?.avatarUrl || friend.avatarUrl || null,
+    }));
+
+    return res.json(result);
+  } catch (error) {
+    console.error("Get friends list error:", error);
     return res.status(500).json({
       message: "Internal server error",
     });
