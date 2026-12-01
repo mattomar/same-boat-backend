@@ -20,6 +20,7 @@ const blockRoutes = require("./routes/blockRoute");
 const adminRoutes = require("./routes/adminRoutes");
 const reportRoutes = require("./routes/reportRoutes");
 const moderationAppealRoutes = require("./routes/moderationAppealRoutes");
+const videoCallRoutes = require("./routes/videoCallRoute");
 
 const db = require("./models");
 
@@ -53,6 +54,7 @@ app.use("/api/blocks", blockRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/reports", reportRoutes);
 app.use("/api/moderation-appeals", moderationAppealRoutes);
+app.use("/api/video-calls", videoCallRoutes);
 
 app.get("/protected", authenticateToken, (req, res) => {
   res.json({ user: req.user });

@@ -1,13 +1,30 @@
 const { Sequelize, DataTypes } = require("sequelize");
 require("dotenv").config();
 
+const isTestEnvironment = process.env.NODE_ENV === "test";
+
+const databaseName = isTestEnvironment
+  ? process.env.DB_NAME_TEST
+  : process.env.DB_NAME;
+
+// Safety checks
+if (!databaseName) {
+  throw new Error(
+    `Database name is missing for environment: ${process.env.NODE_ENV}`,
+  );
+}
+
+if (isTestEnvironment && databaseName === process.env.DB_NAME) {
+  throw new Error("SAFETY ERROR: Tests cannot use the development database!");
+}
+
 const sequelize = new Sequelize(
-  process.env.DB_NAME,
+  databaseName,
   process.env.DB_USER,
   process.env.DB_PASSWORD,
   {
     host: process.env.DB_HOST,
-    port: process.env.DB_PORT,
+    port: Number(process.env.DB_PORT) || 5432,
     dialect: "postgres",
     dialectOptions: {
       ssl:
@@ -36,6 +53,7 @@ db.Block = require("./block")(sequelize, DataTypes);
 db.Report = require("./report")(sequelize, DataTypes);
 db.ModerationLog = require("./moderationLog")(sequelize, DataTypes);
 db.ModerationAppeal = require("./moderationAppeal")(sequelize, DataTypes);
+db.VideoCall = require("./videoCall")(sequelize, DataTypes);
 require("./directMessaging")(db, sequelize, DataTypes);
 
 // --- Define Associations ---
@@ -229,6 +247,41 @@ db.ModerationLog.hasOne(db.ModerationAppeal, {
 db.ModerationAppeal.belongsTo(db.ModerationLog, {
   foreignKey: "moderationLogId",
   as: "moderationAction",
+});
+
+// VIDEO CALL ASSOCIATIONS
+
+// User <-> VideoCall (Caller)
+db.User.hasMany(db.VideoCall, {
+  foreignKey: "callerId",
+  as: "videoCallsInitiated",
+});
+
+db.VideoCall.belongsTo(db.User, {
+  foreignKey: "callerId",
+  as: "caller",
+});
+
+// User <-> VideoCall (Recipient)
+db.User.hasMany(db.VideoCall, {
+  foreignKey: "recipientId",
+  as: "videoCallsReceived",
+});
+
+db.VideoCall.belongsTo(db.User, {
+  foreignKey: "recipientId",
+  as: "recipient",
+});
+
+// Conversation <-> VideoCall
+db.Conversation.hasMany(db.VideoCall, {
+  foreignKey: "conversationId",
+  as: "videoCalls",
+});
+
+db.VideoCall.belongsTo(db.Conversation, {
+  foreignKey: "conversationId",
+  as: "conversation",
 });
 
 module.exports = db;
