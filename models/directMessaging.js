@@ -74,6 +74,20 @@ module.exports = (db, sequelize, DataTypes) => {
         allowNull: true,
         defaultValue: null,
       },
+      type: {
+        type: DataTypes.ENUM("text", "missed_call", "video_call"),
+        allowNull: false,
+        defaultValue: "text",
+      },
+      callId: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+        unique: true,
+      },
+      callDurationSeconds: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+      },
     },
     {
       indexes: [

@@ -77,6 +77,9 @@ const toMessageJSON = (m) => ({
   conversationId: m.conversationId,
   senderId: m.senderId,
   text: m.deletedAt ? null : m.text,
+  type: m.type || "text",
+  callId: m.callId || null,
+  callDurationSeconds: m.callDurationSeconds ?? null,
   createdAt: m.createdAt,
   readAt: m.readAt,
   deletedAt: m.deletedAt,
@@ -503,6 +506,50 @@ const sendMessage = async (me, conversationId, text) => {
   };
 };
 
+const createCallMessage = async ({
+  conversationId,
+  callerId,
+  callId,
+  type,
+  callDurationSeconds = null,
+}) => {
+  if (!["missed_call", "video_call"].includes(type)) {
+    throw new Error("Invalid call message type.");
+  }
+
+  const conv = await Conversation.findByPk(conversationId);
+
+  if (!conv) {
+    throw new HttpError(404, "Conversation not found.");
+  }
+
+  // Idempotency: a call can only create one history message.
+  const [message] = await Message.findOrCreate({
+    where: { callId },
+    defaults: {
+      conversationId: conv.id,
+      senderId: callerId,
+      text: type === "missed_call" ? "Missed video call" : "Video call",
+      type,
+      callId,
+      callDurationSeconds,
+    },
+  });
+
+  if (message.conversationId !== conv.id) {
+    throw new Error("Call message belongs to another conversation.");
+  }
+
+  await conv.update({
+    lastMessageAt: message.createdAt,
+  });
+
+  return {
+    conversation: conv,
+    message: toMessageJSON(message),
+  };
+};
+
 const deleteMessage = async (me, messageIdRaw) => {
   const messageId = parseId(messageIdRaw, "message id");
   const message = await Message.findByPk(messageId);
@@ -825,4 +872,5 @@ module.exports = {
   markConversationRead,
   deleteMessage,
   deleteConversation,
+  createCallMessage,
 };

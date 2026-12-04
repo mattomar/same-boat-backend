@@ -8,8 +8,15 @@ const { Op } = require("sequelize");
 
 const { VideoCall, Block } = require("../models");
 const dm = require("../services/dmService");
+const { emitters: dmEmitters } = require("../socket/dmSocket");
 
 router.use(authenticateToken);
+
+// --------------------------------------------------
+// CONSTANTS
+// --------------------------------------------------
+
+const CALL_TIMEOUT = 30 * 1000;
 
 // --------------------------------------------------
 // HELPERS
@@ -84,6 +91,127 @@ const callPayload = (call) => ({
   endedAt: call.endedAt,
 });
 
+const createCallHistoryMessage = async ({
+  call,
+  type,
+  callDurationSeconds = null,
+}) => {
+  try {
+    const result = await dm.createCallMessage({
+      conversationId: call.conversationId,
+      callerId: call.callerId,
+      callId: call.id,
+      type,
+      callDurationSeconds,
+    });
+
+    dmEmitters.messageCreated(result.conversation, result.message);
+  } catch (error) {
+    console.error("Create call history message error:", error);
+  }
+};
+
+// --------------------------------------------------
+// EXPIRE CALL
+// --------------------------------------------------
+
+const expireCallIfNeeded = async (req, call) => {
+  if (!call || call.status !== "ringing") return call;
+
+  const elapsed = Date.now() - new Date(call.startedAt).getTime();
+
+  if (elapsed < CALL_TIMEOUT) return call;
+
+  // Conditional update prevents overwriting an accepted,
+  // declined, or cancelled call.
+  const [updated] = await VideoCall.update(
+    {
+      status: "missed",
+      endedAt: new Date(),
+    },
+    {
+      where: {
+        id: call.id,
+        status: "ringing",
+      },
+    },
+  );
+
+if (updated) {
+  await call.reload();
+
+  await createCallHistoryMessage({
+    call,
+    type: "missed_call",
+  });
+
+  emitToUsers(req, [call.callerId, call.recipientId], "video-call:missed", {
+    call: callPayload(call),
+  });
+} else {
+  await call.reload();
+}
+
+  return call;
+};
+
+// --------------------------------------------------
+// SCHEDULE AUTOMATIC 30-SECOND TIMEOUT
+// --------------------------------------------------
+
+const scheduleCallTimeout = (app, callId) => {
+  setTimeout(async () => {
+    try {
+      const call = await VideoCall.findByPk(callId);
+
+      if (!call || call.status !== "ringing") return;
+
+      const elapsed = Date.now() - new Date(call.startedAt).getTime();
+      const remaining = CALL_TIMEOUT - elapsed;
+
+      if (remaining > 0) {
+        scheduleCallTimeout(app, callId);
+        return;
+      }
+
+      const [updated] = await VideoCall.update(
+        {
+          status: "missed",
+          endedAt: new Date(),
+        },
+        {
+          where: {
+            id: callId,
+            status: "ringing",
+          },
+        },
+      );
+
+      if (!updated) return;
+
+await call.reload();
+
+await createCallHistoryMessage({
+  call,
+  type: "missed_call",
+});
+
+const io = app.get("io");
+      const namespace = io?.of("/dm");
+
+      if (namespace) {
+        for (const userId of [call.callerId, call.recipientId]) {
+          namespace.to(userRoom(userId)).emit("video-call:missed", {
+            call: callPayload(call),
+          });
+        }
+      }
+    } catch (error) {
+      console.error("Call timeout error:", error);
+    }
+  }, CALL_TIMEOUT);
+};
+
 // --------------------------------------------------
 // START CALL
 // POST /api/video-calls/start
@@ -100,7 +228,6 @@ router.post("/start", async (req, res) => {
       });
     }
 
-    // Verify the caller is actually a participant.
     const conversation = await dm.getParticipantConversation(
       conversationId,
       callerId,
@@ -114,31 +241,77 @@ router.post("/start", async (req, res) => {
       });
     }
 
-    // Block check in both directions.
     if (await isBlocked(callerId, recipientId)) {
       return res.status(403).json({
         message: "You cannot call this user.",
       });
     }
 
-    // Prevent multiple simultaneous calls for this DM.
-    const existingCall = await VideoCall.findOne({
+    // Check active calls involving either participant,
+    // across ALL conversations.
+    const participantIds = [callerId, recipientId];
+
+    const existingCalls = await VideoCall.findAll({
       where: {
-        conversationId,
         status: {
           [Op.in]: ["ringing", "accepted"],
         },
+        [Op.or]: [
+          {
+            callerId: {
+              [Op.in]: participantIds,
+            },
+          },
+          {
+            recipientId: {
+              [Op.in]: participantIds,
+            },
+          },
+        ],
       },
     });
 
-    if (existingCall) {
+    // Expire any ringing calls that have exceeded 30 seconds.
+    for (const existingCall of existingCalls) {
+      await expireCallIfNeeded(req, existingCall);
+    }
+
+    // Check again after expiration.
+    const activeCall = await VideoCall.findOne({
+      where: {
+        status: {
+          [Op.in]: ["ringing", "accepted"],
+        },
+        [Op.or]: [
+          {
+            callerId: {
+              [Op.in]: participantIds,
+            },
+          },
+          {
+            recipientId: {
+              [Op.in]: participantIds,
+            },
+          },
+        ],
+      },
+    });
+
+    if (activeCall) {
+      const callerIsBusy =
+        Number(activeCall.callerId) === callerId ||
+        Number(activeCall.recipientId) === callerId;
+
       return res.status(409).json({
-        message: "There is already an active call for this conversation.",
-        call: callPayload(existingCall),
+        code: "USER_BUSY",
+        message: callerIsBusy
+          ? "You are already in another call."
+          : "This user is currently on another call.",
+        call: callPayload(activeCall),
       });
     }
 
-    // Room names are generated server-side, never client-supplied.
+    // No active calls: create a new call.
     const roomName = `sb-call-${randomUUID()}`;
 
     const call = await VideoCall.create({
@@ -149,7 +322,9 @@ router.post("/start", async (req, res) => {
       status: "ringing",
     });
 
-    // Notify recipient on their authenticated private DM socket room.
+    // Automatically expire after 30 seconds.
+    scheduleCallTimeout(req.app, call.id);
+
     emitToUsers(req, [recipientId], "video-call:incoming", {
       call: callPayload(call),
     });
@@ -173,6 +348,7 @@ router.post("/start", async (req, res) => {
   }
 });
 
+
 // --------------------------------------------------
 // ACCEPT CALL
 // POST /api/video-calls/:callId/accept
@@ -189,9 +365,14 @@ router.post("/:callId/accept", async (req, res) => {
       });
     }
 
+    await expireCallIfNeeded(req, call);
+
     if (call.status !== "ringing") {
       return res.status(409).json({
-        message: "This call is no longer ringing.",
+        message:
+          call.status === "missed"
+            ? "This call has expired."
+            : "This call is no longer ringing.",
       });
     }
 
@@ -201,15 +382,37 @@ router.post("/:callId/accept", async (req, res) => {
         endedAt: new Date(),
       });
 
+      emitToUsers(req, [call.callerId], "video-call:declined", {
+        call: callPayload(call),
+      });
+
       return res.status(403).json({
         message: "This call is no longer available.",
       });
     }
 
-    await call.update({
-      status: "accepted",
-      answeredAt: new Date(),
-    });
+    const [updated] = await VideoCall.update(
+      {
+        status: "accepted",
+        answeredAt: new Date(),
+      },
+      {
+        where: {
+          id: call.id,
+          status: "ringing",
+        },
+      },
+    );
+
+    if (!updated) {
+      await call.reload();
+
+      return res.status(409).json({
+        message: "This call is no longer available.",
+      });
+    }
+
+    await call.reload();
 
     emitToUsers(req, [call.callerId, call.recipientId], "video-call:accepted", {
       call: callPayload(call),
@@ -244,6 +447,8 @@ router.post("/:callId/decline", async (req, res) => {
       });
     }
 
+    await expireCallIfNeeded(req, call);
+
     if (call.status !== "ringing") {
       return res.status(409).json({
         message: "This call is no longer ringing.",
@@ -255,10 +460,9 @@ router.post("/:callId/decline", async (req, res) => {
       endedAt: new Date(),
     });
 
-    emitToUsers(req, [call.callerId], "video-call:declined", {
-      call: callPayload(call),
-    });
-
+emitToUsers(req, [call.callerId, call.recipientId], "video-call:declined", {
+  call: callPayload(call),
+});
     return res.json({
       message: "Call declined.",
       call: callPayload(call),
@@ -273,7 +477,7 @@ router.post("/:callId/decline", async (req, res) => {
 });
 
 // --------------------------------------------------
-// CANCEL CALL (CALLER ONLY, WHILE RINGING)
+// CANCEL CALL
 // POST /api/video-calls/:callId/cancel
 // --------------------------------------------------
 
@@ -287,6 +491,8 @@ router.post("/:callId/cancel", async (req, res) => {
         message: "Call not found.",
       });
     }
+
+    await expireCallIfNeeded(req, call);
 
     if (call.status !== "ringing") {
       return res.status(409).json({
@@ -317,7 +523,7 @@ router.post("/:callId/cancel", async (req, res) => {
 });
 
 // --------------------------------------------------
-// END CALL (EITHER PARTICIPANT)
+// END CALL
 // POST /api/video-calls/:callId/end
 // --------------------------------------------------
 
@@ -338,14 +544,32 @@ router.post("/:callId/end", async (req, res) => {
       });
     }
 
-    await call.update({
-      status: "ended",
-      endedAt: new Date(),
-    });
+const wasAccepted = call.status === "accepted";
+const endedAt = new Date();
 
-    emitToUsers(req, [call.callerId, call.recipientId], "video-call:ended", {
-      call: callPayload(call),
-    });
+await call.update({
+  status: "ended",
+  endedAt,
+});
+
+if (wasAccepted && call.answeredAt) {
+  const callDurationSeconds = Math.max(
+    0,
+    Math.floor(
+      (endedAt.getTime() - new Date(call.answeredAt).getTime()) / 1000,
+    ),
+  );
+
+  await createCallHistoryMessage({
+    call,
+    type: "video_call",
+    callDurationSeconds,
+  });
+}
+
+emitToUsers(req, [call.callerId, call.recipientId], "video-call:ended", {
+  call: callPayload(call),
+});
 
     return res.json({
       message: "Call ended.",
@@ -363,7 +587,6 @@ router.post("/:callId/end", async (req, res) => {
 // --------------------------------------------------
 // LIVEKIT TOKEN
 // POST /api/video-calls/:callId/token
-// Only participants of an accepted call can receive a token.
 // --------------------------------------------------
 
 router.post("/:callId/token", async (req, res) => {
@@ -435,6 +658,42 @@ router.post("/:callId/token", async (req, res) => {
 });
 
 // --------------------------------------------------
+// INCOMING CALLS
+// GET /api/video-calls/incoming
+// IMPORTANT: Must be above /:callId
+// --------------------------------------------------
+
+router.get("/incoming", async (req, res) => {
+  try {
+    const userId = getUserId(req);
+
+    const calls = await VideoCall.findAll({
+      where: {
+        recipientId: userId,
+        status: "ringing",
+      },
+      order: [["startedAt", "DESC"]],
+    });
+
+    const checkedCalls = await Promise.all(
+      calls.map((call) => expireCallIfNeeded(req, call)),
+    );
+
+    return res.json({
+      calls: checkedCalls
+        .filter((call) => call.status === "ringing")
+        .map(callPayload),
+    });
+  } catch (error) {
+    console.error("Get incoming calls error:", error);
+
+    return res.status(500).json({
+      message: "Could not retrieve incoming calls.",
+    });
+  }
+});
+
+// --------------------------------------------------
 // GET CALL DETAILS
 // GET /api/video-calls/:callId
 // --------------------------------------------------
@@ -449,6 +708,8 @@ router.get("/:callId", async (req, res) => {
         message: "Call not found.",
       });
     }
+
+    await expireCallIfNeeded(req, call);
 
     return res.json({
       call: callPayload(call),
