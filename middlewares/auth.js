@@ -44,10 +44,13 @@ const authenticateToken = async (req, res, next) => {
     req.user = user;
     next();
   } catch (err) {
-    console.error("Token error:", err);
+    console.error("Token error:", err.message);
 
-    return res.status(403).json({
-      error: "Invalid token",
+    return res.status(401).json({
+      error:
+        err.name === "TokenExpiredError" ? "Token expired" : "Invalid token",
+      code:
+        err.name === "TokenExpiredError" ? "TOKEN_EXPIRED" : "INVALID_TOKEN",
     });
   }
 };
