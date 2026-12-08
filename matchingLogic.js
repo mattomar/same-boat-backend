@@ -5,6 +5,7 @@ const { User } = require("./models");
 const waitingQueue = [];
 const rooms = new Map();
 const lastPartners = new Map();
+const browserSessions = new Map();
 
 let roomCounter = 0;
 
@@ -35,6 +36,35 @@ const removeFromQueue = (socket) => {
 
   if (index !== -1) {
     waitingQueue.splice(index, 1);
+  }
+};
+
+const claimBrowserSession = (socket) => {
+  const browserId = socket.browserId;
+
+  // Fallback for clients that haven't sent a browser ID yet.
+  if (!browserId) return true;
+
+  const existingSocket = browserSessions.get(browserId);
+
+  if (existingSocket && existingSocket !== socket) {
+    if (existingSocket.connected) {
+      socket.emit("match:already-active");
+      return false;
+    }
+
+    browserSessions.delete(browserId);
+  }
+
+  browserSessions.set(browserId, socket);
+  return true;
+};
+
+const releaseBrowserSession = (socket) => {
+  const browserId = socket.browserId;
+
+  if (browserId && browserSessions.get(browserId) === socket) {
+    browserSessions.delete(browserId);
   }
 };
 
@@ -287,6 +317,17 @@ module.exports = function (io) {
       // Invalid or expired token: continue as anonymous.
     }
 
+    // ADD THIS BLOCK HERE
+    const browserId = socket.handshake.auth?.browserId;
+
+    if (
+      typeof browserId === "string" &&
+      browserId.length > 0 &&
+      browserId.length <= 128
+    ) {
+      socket.browserId = browserId;
+    }
+
     next();
   });
 
@@ -463,9 +504,11 @@ socket.on("disconnect", (reason) => {
       socket.join(`user:${socket.userId}`);
     }
 
-    socket.on("find-match", () => {
-      findMatch(socket);
-    });
+socket.on("find-match", () => {
+  if (!claimBrowserSession(socket)) return;
+
+  findMatch(socket);
+});
 
     // Lets the client ask "which room am I in right now?".
     // Used as a safety net if a "matched" event was ever missed.
@@ -519,19 +562,20 @@ socket.on("disconnect", (reason) => {
     // The user left the MatchPage (Leave matchmaking, navigated away...).
     // Remove them from the queue and free their partner, but do NOT
     // search again for the person who left.
-    socket.on("leave-match", () => {
-      removeFromQueue(socket);
+socket.on("leave-match", () => {
+  removeFromQueue(socket);
+  releaseBrowserSession(socket);
 
-      const room = getActiveRoom(socket);
+  const room = getActiveRoom(socket);
 
-      if (room) {
-        endRoom(socket, room, {
-          reason: "you-next",
-          requeue: true,
-          requeueSelf: false,
-        });
-      }
+  if (room) {
+    endRoom(socket, room, {
+      reason: "you-next",
+      requeue: true,
+      requeueSelf: false,
     });
+  }
+});
 
     addRevealListeners(socket);
     addVideoListeners(socket);
@@ -540,6 +584,7 @@ socket.on("disconnect", (reason) => {
       console.log(`User disconnected: ${socket.id}`);
 
       removeFromQueue(socket);
+      releaseBrowserSession(socket);
 
       const room = getActiveRoom(socket);
 
