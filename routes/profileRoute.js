@@ -41,14 +41,39 @@ router.put(
   async (req, res) => {
     try {
       const userId = req.user.id;
-      const { username, bio } = req.body;
-
+      const { firstName, lastName, username, bio } = req.body;
       const user = await User.findByPk(userId);
 
       if (!user) {
         return res.status(404).json({
           message: "User not found",
         });
+      }
+
+      // Validate and update first name
+      if (firstName !== undefined) {
+        const trimmedFirstName = firstName.trim();
+
+        if (!trimmedFirstName) {
+          return res.status(400).json({
+            message: "First name is required",
+          });
+        }
+
+        user.firstName = trimmedFirstName;
+      }
+
+      // Validate and update last name
+      if (lastName !== undefined) {
+        const trimmedLastName = lastName.trim();
+
+        if (!trimmedLastName) {
+          return res.status(400).json({
+            message: "Last name is required",
+          });
+        }
+
+        user.lastName = trimmedLastName;
       }
 
       // Validate username if provided
@@ -107,9 +132,7 @@ router.put(
 
       // Upload avatar if provided
       if (req.file) {
-        const avatarUrl = await uploadAvatarToCloudinary(
-          req.file.buffer,
-        );
+        const avatarUrl = await uploadAvatarToCloudinary(req.file.buffer);
 
         profile.avatarUrl = avatarUrl;
       }
