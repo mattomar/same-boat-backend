@@ -151,6 +151,11 @@ db.Notification.belongsTo(db.User, {
   foreignKey: "userId",
   as: "user",
 });
+
+db.Notification.belongsTo(db.User, {
+  foreignKey: "senderId",
+  as: "sender",
+});
 // REPORT ASSOCIATIONS
 db.User.hasMany(db.Report, {
   foreignKey: "reporterId",

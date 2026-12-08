@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 
-const { Notification, Block } = require("../models");
+const { Notification, Block, User } = require("../models");
 
 const { Op } = require("sequelize");
 const authenticateToken = require("../middlewares/auth");
@@ -42,12 +42,8 @@ router.get("/", authenticateToken, async (req, res) => {
     const userId = req.user.id;
     const blockedIds = await getBlockedUserIds(userId);
 
-    const where = {
-      userId,
-    };
+    const where = { userId };
 
-    // Hide notifications sent by blocked users,
-    // and users who have blocked the current user.
     if (blockedIds.length > 0) {
       where.senderId = {
         [Op.notIn]: blockedIds,
@@ -56,10 +52,27 @@ router.get("/", authenticateToken, async (req, res) => {
 
     const notifications = await Notification.findAll({
       where,
+      include: [
+        {
+          model: User,
+          as: "sender",
+          attributes: ["username"],
+          required: false,
+        },
+      ],
       order: [["createdAt", "DESC"]],
     });
 
-    res.json(notifications);
+    const formattedNotifications = notifications.map((notification) => {
+      const data = notification.toJSON();
+
+      return {
+        ...data,
+        senderUsername: data.sender?.username || null,
+      };
+    });
+
+    res.json(formattedNotifications);
   } catch (err) {
     console.error("Get notifications error:", err);
 
@@ -89,9 +102,7 @@ router.get("/unread-count", authenticateToken, async (req, res) => {
       };
     }
 
-    const count = await Notification.count({
-      where,
-    });
+    const count = await Notification.count({ where });
 
     res.json({ count });
   } catch (err) {
