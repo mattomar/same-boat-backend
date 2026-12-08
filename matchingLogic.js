@@ -1,4 +1,5 @@
 const jwt = require("jsonwebtoken");
+const { AccessToken } = require("livekit-server-sdk");
 const { User } = require("./models");
 
 const waitingQueue = [];
@@ -10,6 +11,15 @@ let roomCounter = 0;
 const canReveal = (entry) =>
   Boolean(
     entry.a.userId && entry.b.userId && entry.a.userId !== entry.b.userId,
+  );
+
+// True when two sockets belong to the same logged-in account
+// (two tabs, two devices, a ghost socket from an old tab...).
+const isSamePerson = (socketA, socketB) =>
+  Boolean(
+    socketA?.userId &&
+    socketB?.userId &&
+    String(socketA.userId) === String(socketB.userId),
   );
 
 const partnerOf = (entry, socket) => (entry.a === socket ? entry.b : entry.a);
@@ -203,6 +213,59 @@ const addRevealListeners = (socket) => {
   });
 };
 
+// --------------------------------
+// VIDEO (LiveKit token for a match)
+// --------------------------------
+
+const addVideoListeners = (socket) => {
+  socket.on("video:token", async (payload, ack) => {
+    const reply = typeof ack === "function" ? ack : () => {};
+
+    try {
+      const room = payload && payload.room;
+
+      // Only someone who is actually in this match can get a token for it.
+      if (!getEntry(socket, room)) {
+        return reply({ ok: false, error: "Not in this chat." });
+      }
+
+      if (
+        !process.env.LIVEKIT_URL ||
+        !process.env.LIVEKIT_API_KEY ||
+        !process.env.LIVEKIT_API_SECRET
+      ) {
+        return reply({ ok: false, error: "Video isn't configured." });
+      }
+
+      const accessToken = new AccessToken(
+        process.env.LIVEKIT_API_KEY,
+        process.env.LIVEKIT_API_SECRET,
+        {
+          identity: socket.id,
+          ttl: "15m",
+        },
+      );
+
+      accessToken.addGrant({
+        roomJoin: true,
+        room: `match-${room}`,
+        canPublish: true,
+        canSubscribe: true,
+      });
+
+      reply({
+        ok: true,
+        serverUrl: process.env.LIVEKIT_URL,
+        token: await accessToken.toJwt(),
+      });
+    } catch (err) {
+      console.error("video:token error:", err);
+
+      reply({ ok: false, error: "Could not start video." });
+    }
+  });
+};
+
 module.exports = function (io) {
   // Optional JWT authentication for logged-in users.
   io.use(async (socket, next) => {
@@ -231,6 +294,8 @@ module.exports = function (io) {
     if (
       !socketA?.connected ||
       !socketB?.connected ||
+      socketA === socketB ||
+      isSamePerson(socketA, socketB) ||
       getActiveRoom(socketA) ||
       getActiveRoom(socketB)
     ) {
@@ -279,7 +344,8 @@ module.exports = function (io) {
       }
     }
 
-    // Find someone other than the user's previous partner.
+    // Find someone other than the previous partner,
+    // and never another socket of the same logged-in user.
     const previousPartnerId = lastPartners.get(socket.id);
 
     const partnerIndex = waitingQueue.findIndex(
@@ -287,6 +353,7 @@ module.exports = function (io) {
         candidate !== socket &&
         candidate.connected &&
         !getActiveRoom(candidate) &&
+        !isSamePerson(candidate, socket) &&
         candidate.id !== previousPartnerId,
     );
 
@@ -295,6 +362,16 @@ module.exports = function (io) {
 
       if (matchUsers(partner, socket)) {
         return;
+      }
+
+      // matchUsers refused. Put the partner back so they don't get
+      // lost from the queue (that would leave them stuck on "Looking").
+      if (
+        partner.connected &&
+        !getActiveRoom(partner) &&
+        !waitingQueue.includes(partner)
+      ) {
+        waitingQueue.unshift(partner);
       }
     }
 
@@ -305,13 +382,19 @@ module.exports = function (io) {
 
     socket.emit("waiting");
 
-    console.log(`Socket ${socket.id} added to matchmaking queue`);
+    console.log(
+      `Socket ${socket.id} added to matchmaking queue (queue size: ${waitingQueue.length})`,
+    );
   };
 
   const endRoom = (
     socket,
     room,
-    { reason = "partner-disconnected", requeue = true } = {},
+    {
+      reason = "partner-disconnected",
+      requeue = true,
+      requeueSelf = true,
+    } = {},
   ) => {
     const entry = getEntry(socket, room);
 
@@ -346,9 +429,14 @@ module.exports = function (io) {
     console.log(`Session ended: ${room}`);
 
     if (requeue) {
-      // Queue both users. The previous-partner check prevents
+      // Queue the users again. The previous-partner check prevents
       // them from immediately being paired with each other again.
       participants.forEach((participant) => {
+        // Someone who left the page must NOT go back into the queue.
+        if (participant === socket && !requeueSelf) {
+          return;
+        }
+
         if (participant.connected) {
           findMatch(participant);
         }
@@ -357,8 +445,18 @@ module.exports = function (io) {
   };
 
   io.on("connection", (socket) => {
-    console.log(`User connected: ${socket.id}`);
+console.log("MATCH SOCKET CONNECTED:", {
+  socketId: socket.id,
+  userId: socket.userId || "ANONYMOUS",
+});
 
+socket.on("disconnect", (reason) => {
+  console.log("MATCH SOCKET DISCONNECTED:", {
+    socketId: socket.id,
+    userId: socket.userId || "ANONYMOUS",
+    reason,
+  });
+});
     // Give each authenticated user a private Socket.IO room.
     // Friend-request notifications can be sent to this room.
     if (socket.userId) {
@@ -367,6 +465,14 @@ module.exports = function (io) {
 
     socket.on("find-match", () => {
       findMatch(socket);
+    });
+
+    // Lets the client ask "which room am I in right now?".
+    // Used as a safety net if a "matched" event was ever missed.
+    socket.on("match:sync", (payload, ack) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+
+      reply({ room: getActiveRoom(socket) });
     });
 
     socket.on("chat message", ({ room, message } = {}) => {
@@ -410,7 +516,25 @@ module.exports = function (io) {
       });
     });
 
+    // The user left the MatchPage (Leave matchmaking, navigated away...).
+    // Remove them from the queue and free their partner, but do NOT
+    // search again for the person who left.
+    socket.on("leave-match", () => {
+      removeFromQueue(socket);
+
+      const room = getActiveRoom(socket);
+
+      if (room) {
+        endRoom(socket, room, {
+          reason: "you-next",
+          requeue: true,
+          requeueSelf: false,
+        });
+      }
+    });
+
     addRevealListeners(socket);
+    addVideoListeners(socket);
 
     socket.on("disconnect", () => {
       console.log(`User disconnected: ${socket.id}`);

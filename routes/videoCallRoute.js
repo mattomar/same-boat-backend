@@ -500,14 +500,20 @@ router.post("/:callId/cancel", async (req, res) => {
       });
     }
 
-    await call.update({
-      status: "cancelled",
-      endedAt: new Date(),
-    });
+await call.update({
+  status: "cancelled",
+  endedAt: new Date(),
+});
 
-    emitToUsers(req, [call.recipientId], "video-call:cancelled", {
-      call: callPayload(call),
-    });
+// Show cancelled unanswered calls in DM history as missed calls
+await createCallHistoryMessage({
+  call,
+  type: "missed_call",
+});
+
+emitToUsers(req, [call.recipientId], "video-call:cancelled", {
+  call: callPayload(call),
+});
 
     return res.json({
       message: "Call cancelled.",
