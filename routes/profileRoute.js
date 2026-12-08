@@ -145,39 +145,12 @@ router.put(
   },
 );
 
-router.get("/:userId", async (req, res) => {
+router.get("/:username", async (req, res) => {
   try {
-    const userId = Number(req.params.userId);
+    const { username } = req.params;
 
-    if (!Number.isInteger(userId) || userId <= 0) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    // If the requester is logged in, check whether either user blocked the other
-    const currentUserId = req.user?.id;
-
-    if (currentUserId && Number(currentUserId) !== userId) {
-      const block = await Block.findOne({
-        where: {
-          [Op.or]: [
-            {
-              blockerId: currentUserId,
-              blockedUserId: userId,
-            },
-            {
-              blockerId: userId,
-              blockedUserId: currentUserId,
-            },
-          ],
-        },
-      });
-
-      if (block) {
-        return res.status(404).json({ message: "User not found" });
-      }
-    }
-
-    const user = await User.findByPk(userId, {
+    const user = await User.findOne({
+      where: { username },
       attributes: ["id", "firstName", "lastName", "username", "email"],
       include: [
         {
@@ -206,6 +179,30 @@ router.get("/:userId", async (req, res) => {
 
     if (!user) {
       return res.status(404).json({ message: "User not found" });
+    }
+
+    // If the requester is logged in, check whether either user blocked the other.
+    const currentUserId = req.user?.id;
+
+    if (currentUserId && Number(currentUserId) !== Number(user.id)) {
+      const block = await Block.findOne({
+        where: {
+          [Op.or]: [
+            {
+              blockerId: currentUserId,
+              blockedUserId: user.id,
+            },
+            {
+              blockerId: user.id,
+              blockedUserId: currentUserId,
+            },
+          ],
+        },
+      });
+
+      if (block) {
+        return res.status(404).json({ message: "User not found" });
+      }
     }
 
     return res.json(user);

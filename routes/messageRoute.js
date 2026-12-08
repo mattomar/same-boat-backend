@@ -31,7 +31,7 @@ router.get("/conversations", authenticateToken, handle(async (req, res) => {
 
 router.post("/conversations/with/:userId", authenticateToken, handle(async (req, res) => {
   const conv = await dm.getOrCreateConversation(req.user.id, req.params.userId);
-  res.json({ conversationId: conv.id });
+  res.json({ conversationId: conv.id, publicId: conv.publicId });
 }));
 
 router.get("/conversations/:conversationId/messages", authenticateToken, handle(async (req, res) => {
@@ -64,9 +64,15 @@ router.post("/requests/send/:receiverId", authenticateToken, handle(async (req, 
 }));
 
 router.post("/requests/accept/:requestId", authenticateToken, handle(async (req, res) => {
-  const result = await dm.acceptRequest(req.user.id, req.params.requestId);
-  emitters.requestAccepted(result);
-  res.json({ request: result.request, conversationId: result.conversation.id });
+const result = await dm.acceptRequest(req.user.id, req.params.requestId);
+
+emitters.requestAccepted(result);
+
+res.json({
+  request: result.request,
+  conversationId: result.conversation.id,
+  publicId: result.conversation.publicId,
+});
 }));
 
 router.post("/requests/decline/:requestId", authenticateToken, handle(async (req, res) => {

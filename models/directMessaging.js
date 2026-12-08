@@ -1,53 +1,63 @@
 module.exports = (db, sequelize, DataTypes) => {
   // One row per pair of users. user1Id is always the smaller ID.
-  const Conversation = sequelize.define(
-    "Conversation",
-    {
-      user1Id: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-      },
-      user2Id: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-      },
-      lastMessageAt: {
-        type: DataTypes.DATE,
-        allowNull: true,
-      },
-      deletedAt: {
-        type: DataTypes.DATE,
-        allowNull: true,
-        defaultValue: null,
-      },
-      deletedByUser1At: {
-        type: DataTypes.DATE,
-        allowNull: true,
-        defaultValue: null,
-      },
 
-      deletedByUser2At: {
-        type: DataTypes.DATE,
-        allowNull: true,
-        defaultValue: null,
-      }
+const Conversation = sequelize.define(
+  "Conversation",
+  {
+    publicId: {
+      type: DataTypes.UUID,
+      allowNull: false,
+      defaultValue: DataTypes.UUIDV4,
     },
-    {
-      indexes: [
-        {
-          unique: true,
-          fields: ["user1Id", "user2Id"],
-        },
-      ],
-      validate: {
-        orderedPair() {
-          if (this.user1Id >= this.user2Id) {
-            throw new Error("user1Id must be smaller than user2Id");
-          }
-        },
+    user1Id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+    },
+    user2Id: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+    },
+    lastMessageAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+    },
+    deletedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+    },
+    deletedByUser1At: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+    },
+    deletedByUser2At: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+    },
+  },
+  {
+    indexes: [
+      {
+        unique: true,
+        fields: ["user1Id", "user2Id"],
+      },
+      {
+        unique: true,
+        fields: ["publicId"],
+      },
+    ],
+    validate: {
+      orderedPair() {
+        if (this.user1Id >= this.user2Id) {
+          throw new Error("user1Id must be smaller than user2Id");
+        }
       },
     },
-  );
+  },
+);
+
 
   const Message = sequelize.define(
     "Message",

@@ -191,9 +191,25 @@ const findOrCreateConversation = async (a, b, transaction) => {
   }
 };
 
+
 const getParticipantConversation = async (conversationId, userId) => {
-  const id = parseId(conversationId, "conversation id");
-  const conv = await Conversation.findByPk(id);
+  const value = String(conversationId || "").trim();
+
+  let conv;
+
+  // UUID URLs use publicId; legacy internal calls can still use numeric IDs.
+  if (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      value,
+    )
+  ) {
+    conv = await Conversation.findOne({
+      where: { publicId: value },
+    });
+  } else {
+    const id = parseId(value, "conversation id");
+    conv = await Conversation.findByPk(id);
+  }
 
   if (
     !conv ||
@@ -204,11 +220,11 @@ const getParticipantConversation = async (conversationId, userId) => {
   }
 
   const otherId = otherParticipantId(conv, userId);
-
   await assertNotBlocked(userId, otherId);
 
   return conv;
 };
+
 
 const otherParticipantId = (conv, me) =>
   String(conv.user1Id) === String(me) ? conv.user2Id : conv.user1Id;
@@ -430,6 +446,7 @@ const listConversations = async (me) => {
 
   return convs.map((c, i) => ({
     id: c.id,
+    publicId: c.publicId,
     otherUser: plainUser(userMap.get(String(otherParticipantId(c, me)))),
     lastMessage: lastMessages[i] ? toMessageJSON(lastMessages[i]) : null,
     lastMessageAt: c.lastMessageAt,
@@ -477,6 +494,7 @@ const getMessages = async (me, conversationId, { limit, before } = {}) => {
   return {
     conversation: {
       id: conv.id,
+      publicId: conv.publicId,
       otherUser: plainUser(other),
     },
     messages: page.map(toMessageJSON),
@@ -732,7 +750,22 @@ const listOutgoingRequests = async (me) => {
     limit: 50,
   });
 
-  return rows.map(toRequestJSON);
+  return Promise.all(
+    rows.map(async (request) => {
+      const result = toRequestJSON(request);
+
+      if (request.status === "accepted" && request.conversationId) {
+        const conversation = await Conversation.findByPk(
+          request.conversationId,
+          { attributes: ["id", "publicId"] },
+        );
+
+        result.publicId = conversation?.publicId || null;
+      }
+
+      return result;
+    }),
+  );
 };
 
 const loadPendingRequestForReceiver = async (me, requestIdRaw, transaction) => {
