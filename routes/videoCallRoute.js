@@ -436,6 +436,7 @@ router.post("/:callId/accept", async (req, res) => {
 // POST /api/video-calls/:callId/decline
 // --------------------------------------------------
 
+
 router.post("/:callId/decline", async (req, res) => {
   try {
     const userId = getUserId(req);
@@ -460,9 +461,16 @@ router.post("/:callId/decline", async (req, res) => {
       endedAt: new Date(),
     });
 
-emitToUsers(req, [call.callerId, call.recipientId], "video-call:declined", {
-  call: callPayload(call),
-});
+    // Show declined calls in DM history as missed calls
+    await createCallHistoryMessage({
+      call,
+      type: "missed_call",
+    });
+
+    emitToUsers(req, [call.callerId, call.recipientId], "video-call:declined", {
+      call: callPayload(call),
+    });
+
     return res.json({
       message: "Call declined.",
       call: callPayload(call),
@@ -475,6 +483,7 @@ emitToUsers(req, [call.callerId, call.recipientId], "video-call:declined", {
     });
   }
 });
+
 
 // --------------------------------------------------
 // CANCEL CALL
