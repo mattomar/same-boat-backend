@@ -126,9 +126,15 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    const user = await User.findOne({
-      where: { email },
-    });
+const normalizedEmail = email.trim();
+
+const user = await User.findOne({
+  where: {
+    email: {
+      [Op.iLike]: normalizedEmail,
+    },
+  },
+});
 
     if (!user) {
       return res.status(401).json({
