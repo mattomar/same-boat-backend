@@ -27,6 +27,28 @@ const isBlocked = async (userA, userB) => {
 };
 
 // ========================
+// HELPER: EMIT NEW NOTIFICATION
+// ========================
+const emitNewNotification = (io, notification, senderUsername) => {
+  if (!io || !notification) return;
+
+  const data = notification.get({ plain: true });
+
+  io.to(`user:${data.userId}`).emit("notification:new", {
+    id: data.id,
+    type: data.type,
+    message: data.message,
+    isRead: data.isRead,
+    handled: data.handled,
+    createdAt: data.createdAt,
+    senderUsername,
+    friendRequestId: data.friendRequestId || null,
+    postId: data.postId || null,
+    commentId: data.commentId || null,
+  });
+};
+
+// ========================
 // HEALTH CHECK
 // ========================
 router.get("/ping", (req, res) => {
@@ -86,7 +108,7 @@ router.post("/send/:receiverId", authenticateToken, async (req, res) => {
 
     const sender = await User.findByPk(senderId);
 
-    await Notification.create({
+    const notification = await Notification.create({
       userId: receiverId,
       senderId,
       type: "friend_request",
@@ -95,6 +117,8 @@ router.post("/send/:receiverId", authenticateToken, async (req, res) => {
     });
 
     const io = req.app.get("io");
+
+    emitNewNotification(io, notification, sender.username);
 
     if (io) {
       io.to(`user:${receiverId}`).emit("friend-request-received", {
@@ -178,7 +202,7 @@ router.post("/accept/:requestId", authenticateToken, async (req, res) => {
       await notification.save();
     }
 
-    await Notification.create({
+    const newNotification = await Notification.create({
       userId: request.senderId,
       senderId: req.user.id,
       type: "friend_accepted",
@@ -186,6 +210,8 @@ router.post("/accept/:requestId", authenticateToken, async (req, res) => {
     });
 
     const io = req.app.get("io");
+
+    emitNewNotification(io, newNotification, req.user.username);
 
     if (io) {
       io.to(`user:${request.senderId}`).emit("friend-request-responded", {
@@ -443,7 +469,6 @@ router.get("/status/:userId", authenticateToken, async (req, res) => {
 // GET USER'S FRIENDS LIST
 // GET /api/friends/list/:userId
 // ========================
-
 router.get("/list/:username", authenticateToken, async (req, res) => {
   try {
     const { username } = req.params;
@@ -536,7 +561,6 @@ router.get("/list/:username", authenticateToken, async (req, res) => {
     });
   }
 });
-
 
 // ========================
 // REMOVE FRIEND

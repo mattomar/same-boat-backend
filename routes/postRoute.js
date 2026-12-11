@@ -61,6 +61,26 @@ const getBlockedUserIds = async (userId) => {
   return blockedIds;
 };
 
+// Emit a newly created notification to its recipient.
+const emitNewNotification = (io, notification, senderUsername) => {
+  if (!io || !notification) return;
+
+  const data = notification.get({ plain: true });
+
+  io.to(`user:${data.userId}`).emit("notification:new", {
+    id: data.id,
+    type: data.type,
+    message: data.message,
+    isRead: data.isRead,
+    handled: data.handled,
+    createdAt: data.createdAt,
+    senderUsername,
+    friendRequestId: data.friendRequestId || null,
+    postId: data.postId || null,
+    commentId: data.commentId || null,
+  });
+};
+
 // Get IDs of banned accounts.
 const getBannedUserIds = async () => {
   const bannedUsers = await User.findAll({
@@ -321,7 +341,6 @@ router.get("/:postId", optionalAuth, async (req, res) => {
   }
 });
 
-
 // --------------------------------------------------
 // CREATE COMMENT OR REPLY + NOTIFICATIONS
 // --------------------------------------------------
@@ -417,9 +436,15 @@ router.post("/:postId/comments", authenticateToken, async (req, res) => {
       attributes: ["id", "username"],
     });
 
+    const io = req.app.get("io");
+
+    // --------------------------------
+    // COMMENT NOTIFICATION
+    // --------------------------------
+
     if (String(post.userId) !== String(userId)) {
       try {
-        await Notification.create({
+        const notification = await Notification.create({
           userId: post.userId,
           type: "comment",
           message: `${sender.username} commented on your post`,
@@ -427,10 +452,16 @@ router.post("/:postId/comments", authenticateToken, async (req, res) => {
           postId,
           commentId: comment.id,
         });
+
+        emitNewNotification(io, notification, sender.username);
       } catch (notificationError) {
         console.error("Comment notification error:", notificationError);
       }
     }
+
+    // --------------------------------
+    // MENTION NOTIFICATIONS
+    // --------------------------------
 
     const mentions = content.match(/@([A-Za-z0-9_.-]+)/g) || [];
 
@@ -438,8 +469,8 @@ router.post("/:postId/comments", authenticateToken, async (req, res) => {
       ...new Set(mentions.map((mention) => mention.substring(1).toLowerCase())),
     ];
 
-    try {
-      for (const username of uniqueUsernames) {
+    for (const username of uniqueUsernames) {
+      try {
         const mentionedUser = await User.findOne({
           where: {
             username: {
@@ -457,7 +488,7 @@ router.post("/:postId/comments", authenticateToken, async (req, res) => {
           continue;
         }
 
-        await Notification.create({
+        const notification = await Notification.create({
           userId: mentionedUser.id,
           type: "mention",
           message: `${sender.username} mentioned you in a comment`,
@@ -465,9 +496,11 @@ router.post("/:postId/comments", authenticateToken, async (req, res) => {
           postId,
           commentId: comment.id,
         });
+
+        emitNewNotification(io, notification, sender.username);
+      } catch (notificationError) {
+        console.error("Mention notification error:", notificationError);
       }
-    } catch (notificationError) {
-      console.error("Mention notification error:", notificationError);
     }
 
     return res.status(201).json(comment);
@@ -637,7 +670,7 @@ router.delete("/comments/:commentId", authenticateToken, async (req, res) => {
   } catch (error) {
     console.error("Delete comment error:", error);
     return res.status(500).json({
-      message: "Internal server error",
+      error: "Internal server error",
     });
   }
 });

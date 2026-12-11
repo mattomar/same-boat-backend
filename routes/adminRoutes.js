@@ -685,6 +685,7 @@ router.get("/appeals", authenticateToken, requireAdmin, async (req, res) => {
 });
 
 
+
 // REVIEW MODERATION APPEAL
 router.patch(
   "/appeals/:appealId/review",
@@ -709,10 +710,7 @@ router.patch(
         });
       }
 
-      if (
-        typeof adminResponse !== "string" ||
-        !adminResponse.trim()
-      ) {
+      if (typeof adminResponse !== "string" || !adminResponse.trim()) {
         await transaction.rollback();
         return res.status(400).json({
           error: "An admin response is required",
@@ -749,6 +747,7 @@ router.patch(
       appeal.adminResponse = adminResponse.trim();
 
       await appeal.save({ transaction });
+
       if (status === "accepted") {
         const log = await db.ModerationLog.findByPk(appeal.moderationLogId, {
           transaction,
@@ -762,7 +761,7 @@ router.patch(
         }
       }
 
-      // Record the admin's decision in the existing moderation log
+      // Record the admin's decision.
       await db.ModerationLog.create(
         {
           adminId: req.user.id,
@@ -772,15 +771,15 @@ router.patch(
           action: "review_appeal",
           reason: adminResponse.trim(),
         },
-        { transaction }
+        { transaction },
       );
 
-      // Notify the user of the appeal decision
-      await db.Notification.create(
+      // Create the notification inside the transaction.
+      const notification = await db.Notification.create(
         {
           userId: appeal.userId,
           senderId: req.user.id,
-          type: "moderation_appeal",
+          type: status === "accepted" ? "appeal_accepted" : "appeal_rejected",
           message:
             status === "accepted"
               ? "Your moderation appeal has been accepted."
@@ -788,10 +787,28 @@ router.patch(
           isRead: false,
           handled: true,
         },
-        { transaction }
+        { transaction },
       );
 
       await transaction.commit();
+
+      // Emit only after the transaction successfully commits.
+      const io = req.app.get("io");
+
+      if (io) {
+        io.to(`user:${appeal.userId}`).emit("notification:new", {
+          id: notification.id,
+          type: notification.type,
+          message: notification.message,
+          isRead: notification.isRead,
+          handled: notification.handled,
+          createdAt: notification.createdAt,
+          senderUsername: null,
+          friendRequestId: null,
+          postId: null,
+          commentId: null,
+        });
+      }
 
       return res.json({
         success: true,
@@ -799,7 +816,9 @@ router.patch(
         appeal,
       });
     } catch (error) {
-      await transaction.rollback();
+      if (!transaction.finished) {
+        await transaction.rollback();
+      }
 
       console.error("Review moderation appeal error:", error);
 
@@ -807,7 +826,7 @@ router.patch(
         error: "Failed to review appeal",
       });
     }
-  }
+  },
 );
 
 
