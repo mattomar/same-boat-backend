@@ -55,6 +55,7 @@ const emitters = {
       .to(userRoom(conversation.user1Id))
       .to(userRoom(conversation.user2Id))
       .emit("dm:conversation:updated", {
+        action: "message_created",
         conversationId: conversation.id,
         lastMessage: message,
       });
@@ -96,6 +97,7 @@ const emitters = {
       .to(userRoom(conversation.user1Id))
       .to(userRoom(conversation.user2Id))
       .emit("dm:conversation:updated", {
+        action: "message_deleted",
         conversationId: conversation.id,
         lastMessage: message,
       });
