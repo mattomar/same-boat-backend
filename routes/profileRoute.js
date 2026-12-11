@@ -174,7 +174,14 @@ router.get("/:username", async (req, res) => {
 
     const user = await User.findOne({
       where: { username },
-      attributes: ["id", "firstName", "lastName", "username", "email"],
+      attributes: [
+        "id",
+        "firstName",
+        "lastName",
+        "username",
+        "email",
+        "isBanned",
+      ],
       include: [
         {
           model: Profile,
