@@ -1,9 +1,10 @@
-require("dotenv").config(); // load env variables once, at top
+require("dotenv").config();
 
 const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
 const cors = require("cors");
+
 const sessionMiddleware = require("./middlewares/sessionMiddleware");
 const userRoutes = require("./routes/userRoutes");
 const authRoutes = require("./routes/authRoute");
@@ -27,10 +28,21 @@ const db = require("./models");
 const app = express();
 const server = http.createServer(app);
 
+const isTestEnvironment = process.env.NODE_ENV === "test";
+const isProduction = process.env.NODE_ENV === "production";
+
+if (isProduction && !process.env.FRONTEND_URL) {
+  throw new Error("FRONTEND_URL is missing in production!");
+}
+
+const frontendOrigin = isProduction
+  ? process.env.FRONTEND_URL
+  : process.env.FRONTEND_URL || "http://localhost:30056";
+
 // Middleware setup
 app.use(
   cors({
-    origin: "http://localhost:30056",
+    origin: frontendOrigin,
     credentials: true,
   }),
 );
@@ -39,6 +51,15 @@ app.use(sessionMiddleware);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Health check
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    status: "ok",
+    message: "Same-Boat backend is running",
+  });
+});
+
+// API Routes
 app.use("/user", userRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/profile", profileRoutes);
@@ -60,15 +81,15 @@ app.get("/protected", authenticateToken, (req, res) => {
   res.json({ user: req.user });
 });
 
-// Socket.io setup
+// Socket.IO setup
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:30056",
+    origin: frontendOrigin,
     credentials: true,
   },
 });
 
-// Make Socket.IO accessible to Express routes.
+// Make Socket.IO accessible to Express routes
 app.set("io", io);
 
 // Session for sockets
@@ -82,10 +103,10 @@ setupDirectMessages(io);
 // Export app and server separately for testing
 module.exports = { app, server };
 
-// Sync and seed before starting server
-if (process.env.NODE_ENV !== "test") {
+// Database setup and server startup
+if (!isTestEnvironment) {
   db.sequelize
-    .sync({ alter: true })
+    .sync()
     .then(async () => {
       const categories = [
         "All",
@@ -102,11 +123,14 @@ if (process.env.NODE_ENV !== "test") {
         await db.Category.findOrCreate({ where: { name } });
       }
 
-      server.listen(3079, () => {
-        console.log("🚀 Server running on http://localhost:3079");
+      const PORT = process.env.PORT || 3079;
+
+      server.listen(PORT, () => {
+        console.log(`🚀 Same-Boat backend running on port ${PORT}`);
       });
     })
     .catch((err) => {
-      console.error("❌ Failed to sync DB:", err);
+      console.error("❌ Failed to initialize database:", err);
+      process.exit(1);
     });
 }

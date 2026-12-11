@@ -2,39 +2,67 @@ const { Sequelize, DataTypes } = require("sequelize");
 require("dotenv").config();
 
 const isTestEnvironment = process.env.NODE_ENV === "test";
+const isProduction = process.env.NODE_ENV === "production";
 
-const databaseName = isTestEnvironment
-  ? process.env.DB_NAME_TEST
-  : process.env.DB_NAME;
+let sequelize;
 
-// Safety checks
-if (!databaseName) {
-  throw new Error(
-    `Database name is missing for environment: ${process.env.NODE_ENV}`,
-  );
-}
+// PRODUCTION: Neon PostgreSQL
+if (isProduction) {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is missing from production environment!");
+  }
 
-if (isTestEnvironment && databaseName === process.env.DB_NAME) {
-  throw new Error("SAFETY ERROR: Tests cannot use the development database!");
-}
-
-const sequelize = new Sequelize(
-  databaseName,
-  process.env.DB_USER,
-  process.env.DB_PASSWORD,
-  {
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT) || 5432,
+  sequelize = new Sequelize(process.env.DATABASE_URL, {
     dialect: "postgres",
     dialectOptions: {
-      ssl:
-        process.env.DB_SSL === "true"
-          ? { require: true, rejectUnauthorized: false }
-          : false,
+      ssl: {
+        require: true,
+        rejectUnauthorized: false,
+      },
     },
     logging: false,
-  },
-);
+    pool: {
+      max: 5,
+      min: 0,
+      acquire: 30000,
+      idle: 10000,
+    },
+  });
+} else {
+  // DEVELOPMENT AND TEST DATABASES
+  const databaseName = isTestEnvironment
+    ? process.env.DB_NAME_TEST
+    : process.env.DB_NAME;
+
+  // Safety checks
+  if (!databaseName) {
+    throw new Error(
+      `Database name is missing for environment: ${process.env.NODE_ENV}`,
+    );
+  }
+
+  if (isTestEnvironment && databaseName === process.env.DB_NAME) {
+    throw new Error("SAFETY ERROR: Tests cannot use the development database!");
+  }
+
+  sequelize = new Sequelize(
+    databaseName,
+    process.env.DB_USER,
+    process.env.DB_PASSWORD,
+    {
+      host: process.env.DB_HOST,
+      port: Number(process.env.DB_PORT) || 5432,
+      dialect: "postgres",
+      dialectOptions: {
+        ssl:
+          process.env.DB_SSL === "true"
+            ? { require: true, rejectUnauthorized: false }
+            : false,
+      },
+      logging: false,
+    },
+  );
+}
 
 const db = {};
 db.sequelize = sequelize;
@@ -124,7 +152,6 @@ db.User.hasMany(db.Notification, {
   onDelete: "CASCADE",
 });
 
-// Block associations
 db.User.hasMany(db.Block, {
   foreignKey: "blockerId",
   as: "blocksMade",
@@ -156,6 +183,7 @@ db.Notification.belongsTo(db.User, {
   foreignKey: "senderId",
   as: "sender",
 });
+
 // REPORT ASSOCIATIONS
 db.User.hasMany(db.Report, {
   foreignKey: "reporterId",
@@ -189,7 +217,6 @@ db.Report.belongsTo(db.User, {
 });
 
 // MODERATION LOG ASSOCIATIONS
-
 db.User.hasMany(db.ModerationLog, {
   foreignKey: "adminId",
   as: "moderationActions",
@@ -221,7 +248,6 @@ db.ModerationLog.belongsTo(db.Report, {
 });
 
 // MODERATION APPEAL ASSOCIATIONS
-
 db.User.hasMany(db.ModerationAppeal, {
   foreignKey: "userId",
   as: "moderationAppeals",
@@ -255,8 +281,6 @@ db.ModerationAppeal.belongsTo(db.ModerationLog, {
 });
 
 // VIDEO CALL ASSOCIATIONS
-
-// User <-> VideoCall (Caller)
 db.User.hasMany(db.VideoCall, {
   foreignKey: "callerId",
   as: "videoCallsInitiated",
@@ -267,7 +291,6 @@ db.VideoCall.belongsTo(db.User, {
   as: "caller",
 });
 
-// User <-> VideoCall (Recipient)
 db.User.hasMany(db.VideoCall, {
   foreignKey: "recipientId",
   as: "videoCallsReceived",
