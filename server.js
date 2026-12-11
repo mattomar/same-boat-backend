@@ -35,17 +35,26 @@ if (isProduction && !process.env.FRONTEND_URL) {
   throw new Error("FRONTEND_URL is missing in production!");
 }
 
-const frontendOrigin = isProduction
-  ? process.env.FRONTEND_URL
-  : process.env.FRONTEND_URL || "http://localhost:30056";
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  "https://same-boat-frontend-ni8tgzc77-mattomars-projects.vercel.app",
+  ...(isProduction ? [] : ["http://localhost:30056"]),
+].filter(Boolean);
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests without an Origin header (e.g. server-to-server).
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    return callback(new Error(`CORS blocked origin: ${origin}`));
+  },
+  credentials: true,
+};
 
 // Middleware setup
-app.use(
-  cors({
-    origin: frontendOrigin,
-    credentials: true,
-  }),
-);
+app.use(cors(corsOptions));
 
 app.use(sessionMiddleware);
 app.use(express.json());
@@ -83,10 +92,7 @@ app.get("/protected", authenticateToken, (req, res) => {
 
 // Socket.IO setup
 const io = new Server(server, {
-  cors: {
-    origin: frontendOrigin,
-    credentials: true,
-  },
+  cors: corsOptions,
 });
 
 // Make Socket.IO accessible to Express routes
