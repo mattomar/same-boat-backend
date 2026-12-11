@@ -443,17 +443,13 @@ router.get("/status/:userId", authenticateToken, async (req, res) => {
 // GET USER'S FRIENDS LIST
 // GET /api/friends/list/:userId
 // ========================
-router.get("/list/:userId", authenticateToken, async (req, res) => {
+
+router.get("/list/:username", authenticateToken, async (req, res) => {
   try {
-    const profileUserId = Number(req.params.userId);
+    const { username } = req.params;
 
-    if (!Number.isInteger(profileUserId) || profileUserId <= 0) {
-      return res.status(400).json({
-        message: "Invalid user ID.",
-      });
-    }
-
-    const profileUser = await User.findByPk(profileUserId, {
+    const profileUser = await User.findOne({
+      where: { username },
       attributes: ["id"],
     });
 
@@ -463,7 +459,8 @@ router.get("/list/:userId", authenticateToken, async (req, res) => {
       });
     }
 
-    // Find all accepted friendships for this profile.
+    const profileUserId = Number(profileUser.id);
+
     const friendships = await FriendRequest.findAll({
       where: {
         status: "accepted",
@@ -478,11 +475,8 @@ router.get("/list/:userId", authenticateToken, async (req, res) => {
         : Number(friendship.senderId),
     );
 
-    if (friendIds.length === 0) {
-      return res.json([]);
-    }
+    if (friendIds.length === 0) return res.json([]);
 
-    // Exclude friends blocked by either side of the profile relationship.
     const blocks = await Block.findAll({
       where: {
         [Op.or]: [
@@ -508,15 +502,13 @@ router.get("/list/:userId", authenticateToken, async (req, res) => {
 
     const visibleFriendIds = friendIds.filter((id) => !blockedIds.has(id));
 
-    if (visibleFriendIds.length === 0) {
-      return res.json([]);
-    }
+    if (visibleFriendIds.length === 0) return res.json([]);
 
     const friends = await User.findAll({
       where: {
         id: { [Op.in]: visibleFriendIds },
       },
-      attributes: ["id", "username", "firstName", "lastName", "avatarUrl"],
+      attributes: ["id", "username", "firstName", "lastName"],
       include: [
         {
           model: Profile,
@@ -528,15 +520,15 @@ router.get("/list/:userId", authenticateToken, async (req, res) => {
       order: [["username", "ASC"]],
     });
 
-    const result = friends.map((friend) => ({
-      id: friend.id,
-      username: friend.username,
-      firstName: friend.firstName,
-      lastName: friend.lastName,
-      avatarUrl: friend.profile?.avatarUrl || friend.avatarUrl || null,
-    }));
-
-    return res.json(result);
+    return res.json(
+      friends.map((friend) => ({
+        id: friend.id,
+        username: friend.username,
+        firstName: friend.firstName,
+        lastName: friend.lastName,
+        avatarUrl: friend.profile?.avatarUrl || null,
+      })),
+    );
   } catch (error) {
     console.error("Get friends list error:", error);
     return res.status(500).json({
@@ -544,6 +536,7 @@ router.get("/list/:userId", authenticateToken, async (req, res) => {
     });
   }
 });
+
 
 // ========================
 // REMOVE FRIEND
