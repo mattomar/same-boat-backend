@@ -9,6 +9,9 @@ const { Op } = require("sequelize");
 
 const router = express.Router();
 
+const normalizeEmail = (email) =>
+  typeof email === "string" ? email.trim().toLowerCase() : "";
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, "uploads/");
@@ -31,9 +34,16 @@ const upload = multer({
   },
 });
 
+// SIGNUP
 router.post("/signup", upload.single("avatar"), async (req, res) => {
   try {
-    const { firstName, lastName, username, email, password, bio } = req.body;
+    const { firstName, lastName, username, password, bio } = req.body;
+
+    const email = normalizeEmail(req.body.email);
+
+    if (!email) {
+      return res.status(400).json({ message: "Email is required." });
+    }
 
     const existingUser = await User.findOne({
       where: {
@@ -42,9 +52,9 @@ router.post("/signup", upload.single("avatar"), async (req, res) => {
     });
 
     if (existingUser) {
-      return res
-        .status(400)
-        .json({ message: "Email or username already in use" });
+      return res.status(400).json({
+        message: "Email or username already in use",
+      });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -76,7 +86,7 @@ router.post("/signup", upload.single("avatar"), async (req, res) => {
       avatarUrl: avatarUrl || null,
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       message: "User registered successfully",
       role: "Member",
       user: {
@@ -91,13 +101,30 @@ router.post("/signup", upload.single("avatar"), async (req, res) => {
     });
   } catch (error) {
     console.error("Signup Error:", error);
-    res.status(500).json({ message: "Internal server error" });
+
+    if (error.name === "SequelizeUniqueConstraintError") {
+      return res.status(400).json({
+        message: "Email or username already in use",
+      });
+    }
+
+    return res.status(500).json({
+      message: "Internal server error",
+    });
   }
 });
 
+// LOGIN
 router.post("/login", async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const { password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({
+        message: "Email and password are required.",
+      });
+    }
 
     const user = await User.findOne({
       where: { email },
@@ -117,8 +144,6 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    // Issue a token even for banned users.
-    // The authentication middleware restricts what they can access.
     const token = jwt.sign(
       {
         userId: user.id,
@@ -145,7 +170,8 @@ router.post("/login", async (req, res) => {
     });
   } catch (error) {
     console.error("Login Error:", error);
-    res.status(500).json({
+
+    return res.status(500).json({
       message: "Internal server error",
     });
   }
