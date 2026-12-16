@@ -82,6 +82,7 @@ db.Report = require("./report")(sequelize, DataTypes);
 db.ModerationLog = require("./moderationLog")(sequelize, DataTypes);
 db.ModerationAppeal = require("./moderationAppeal")(sequelize, DataTypes);
 db.VideoCall = require("./videoCall")(sequelize, DataTypes);
+db.PostLike = require("./postLike")(sequelize, DataTypes);
 require("./directMessaging")(db, sequelize, DataTypes);
 
 // --- Define Associations ---
@@ -182,6 +183,30 @@ db.Notification.belongsTo(db.User, {
 db.Notification.belongsTo(db.User, {
   foreignKey: "senderId",
   as: "sender",
+});
+
+// Post <-> PostLike
+db.Post.hasMany(db.PostLike, {
+  foreignKey: "postId",
+  as: "likes",
+  onDelete: "CASCADE",
+});
+
+db.PostLike.belongsTo(db.Post, {
+  foreignKey: "postId",
+  as: "post",
+});
+
+// User <-> PostLike
+db.User.hasMany(db.PostLike, {
+  foreignKey: "userId",
+  as: "postLikes",
+  onDelete: "CASCADE",
+});
+
+db.PostLike.belongsTo(db.User, {
+  foreignKey: "userId",
+  as: "user",
 });
 
 // REPORT ASSOCIATIONS

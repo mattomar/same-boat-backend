@@ -11,6 +11,7 @@ const {
   Comment,
   Notification,
   Block,
+  PostLike
 } = require("../models");
 
 const { Op } = require("sequelize");
@@ -89,6 +90,61 @@ const getBannedUserIds = async () => {
   });
 
   return bannedUsers.map((user) => Number(user.id));
+};
+// Add like count and current user's like status to posts.
+const addLikeData = async (posts, userId) => {
+  const isArray = Array.isArray(posts);
+  const postList = isArray ? posts : posts ? [posts] : [];
+
+  if (postList.length === 0) {
+    return isArray ? [] : null;
+  }
+
+  const postIds = postList.map((post) => post.id);
+
+  const likes = await PostLike.findAll({
+    where: {
+      postId: {
+        [Op.in]: postIds,
+      },
+    },
+    attributes: ["postId", "userId"],
+  });
+
+  const likeData = {};
+
+  likes.forEach((like) => {
+    const id = like.postId;
+
+    if (!likeData[id]) {
+      likeData[id] = {
+        count: 0,
+        isLiked: false,
+      };
+    }
+
+    likeData[id].count += 1;
+
+    if (userId && String(like.userId) === String(userId)) {
+      likeData[id].isLiked = true;
+    }
+  });
+
+  const enrichedPosts = postList.map((post) => {
+    const data = post.toJSON ? post.toJSON() : post;
+    const info = likeData[data.id] || {
+      count: 0,
+      isLiked: false,
+    };
+
+    return {
+      ...data,
+      likesCount: info.count,
+      isLiked: info.isLiked,
+    };
+  });
+
+  return isArray ? enrichedPosts : enrichedPosts[0];
 };
 
 // --------------------------------------------------
@@ -231,8 +287,7 @@ router.get("/category/:categoryId", optionalAuth, async (req, res) => {
       order: [["createdAt", "DESC"]],
     });
 
-    return res.json(posts);
-  } catch (error) {
+return res.status(200).json(await addLikeData(posts, req.user?.id));  } catch (error) {
     console.error("Fetch posts error:", error);
     return res.status(500).json({
       message: "Internal server error",
@@ -271,8 +326,7 @@ router.get("/all", optionalAuth, async (req, res) => {
       order: [["createdAt", "DESC"]],
     });
 
-    return res.status(200).json(posts);
-  } catch (error) {
+return res.status(200).json(await addLikeData(posts, req.user?.id));  } catch (error) {
     console.error("Fetch all posts error:", error);
     return res.status(500).json({
       message: "Internal server error",
@@ -332,8 +386,7 @@ router.get("/:postId", optionalAuth, async (req, res) => {
       });
     }
 
-    return res.status(200).json(post);
-  } catch (error) {
+return res.status(200).json(await addLikeData(post, req.user?.id));  } catch (error) {
     console.error("Fetch single post error:", error);
     return res.status(500).json({
       message: "Internal server error",
@@ -512,6 +565,154 @@ router.post("/:postId/comments", authenticateToken, async (req, res) => {
   }
 });
 
+// --------------------------------------------------
+// LIKE POST
+// --------------------------------------------------
+
+
+router.post("/:postId/like", authenticateToken, async (req, res) => {
+  try {
+    const postId = Number(req.params.postId);
+    const userId = req.user.id;
+
+    if (!Number.isInteger(postId) || postId <= 0) {
+      return res.status(400).json({
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findByPk(postId, {
+      include: [
+        {
+          model: User,
+          as: "user",
+          attributes: ["id", "isBanned"],
+        },
+      ],
+    });
+
+    if (!post || post.user?.isBanned) {
+      return res.status(404).json({
+        message: "Post not found",
+      });
+    }
+
+    if (await isBlocked(userId, post.userId)) {
+      return res.status(404).json({
+        message: "Post not found",
+      });
+    }
+
+    // Create the like only if it doesn't already exist.
+    const [postLike, created] = await PostLike.findOrCreate({
+      where: { userId, postId },
+      defaults: { userId, postId },
+    });
+
+    // Notify the post owner only when a NEW like is created.
+    // Don't notify users when they like their own posts.
+    if (created && String(post.userId) !== String(userId)) {
+      try {
+        const sender = await User.findByPk(userId, {
+          attributes: ["id", "username"],
+        });
+
+        if (sender) {
+          const notification = await Notification.create({
+            userId: post.userId,
+            type: "like",
+            message: `${sender.username} liked your post`,
+            senderId: userId,
+            postId,
+          });
+
+          const io = req.app.get("io");
+
+          emitNewNotification(io, notification, sender.username);
+        }
+      } catch (notificationError) {
+        console.error("Like notification error:", notificationError);
+      }
+    }
+
+    const likesCount = await PostLike.count({
+      where: { postId },
+    });
+
+    return res.status(200).json({
+      message: "Post liked successfully",
+      postId,
+      liked: true,
+      likesCount,
+    });
+  } catch (error) {
+    console.error("Like post error:", error);
+
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+});
+
+
+// --------------------------------------------------
+// UNLIKE POST
+// --------------------------------------------------
+
+router.delete("/:postId/like", authenticateToken, async (req, res) => {
+  try {
+    const postId = Number(req.params.postId);
+    const userId = req.user.id;
+
+    if (!Number.isInteger(postId) || postId <= 0) {
+      return res.status(400).json({
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findByPk(postId, {
+      include: [
+        {
+          model: User,
+          as: "user",
+          attributes: ["id", "isBanned"],
+        },
+      ],
+    });
+
+    if (!post || post.user?.isBanned) {
+      return res.status(404).json({
+        message: "Post not found",
+      });
+    }
+
+    if (await isBlocked(userId, post.userId)) {
+      return res.status(404).json({
+        message: "Post not found",
+      });
+    }
+
+    await PostLike.destroy({
+      where: { userId, postId },
+    });
+
+    const likesCount = await PostLike.count({
+      where: { postId },
+    });
+
+    return res.status(200).json({
+      message: "Post unliked successfully",
+      postId,
+      liked: false,
+      likesCount,
+    });
+  } catch (error) {
+    console.error("Unlike post error:", error);
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+});
 // --------------------------------------------------
 // GET COMMENTS WITH NESTED REPLIES
 // --------------------------------------------------
@@ -772,8 +973,7 @@ router.get("/user/:userId", optionalAuth, async (req, res) => {
       order: [["createdAt", "DESC"]],
     });
 
-    return res.status(200).json(posts);
-  } catch (error) {
+return res.status(200).json(await addLikeData(posts, req.user?.id));  } catch (error) {
     console.error("Fetch user posts error:", error);
     return res.status(500).json({
       message: "Internal server error",
